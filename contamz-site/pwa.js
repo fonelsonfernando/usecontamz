@@ -1,6 +1,8 @@
 'use strict';
 
 (function initPwaAndLanding() {
+  const core = window.ContaMZ;
+
   // 1. Register Service Worker
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
@@ -52,8 +54,10 @@
     if (!networkBadge) return;
     const isOffline = !navigator.onLine;
     networkBadge.hidden = !isOffline;
-    if (isOffline && statusBanner) {
-      statusBanner.textContent = 'Sem ligação à internet. O ContaMZ continua a funcionar em modo offline.';
+    if (statusBanner) {
+      statusBanner.textContent = isOffline
+        ? 'Sem ligação à internet. O ContaMZ continua a funcionar em modo offline.'
+        : '';
     }
   }
   window.addEventListener('online', updateNetworkStatus);
@@ -69,22 +73,14 @@
   const simRateButtons = document.querySelectorAll('[data-sim-rate]');
   const simPresetButtons = document.querySelectorAll('[data-sim-preset]');
 
-  if (simAmountInput && simNetEl && simVatEl) {
+  if (simAmountInput && simNetEl && simVatEl && core) {
     let activeRate = 16;
-    const moneyFormatter = new Intl.NumberFormat('pt-MZ', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2
-    });
-    const formatMt = val => `${moneyFormatter.format(val)} MT`;
 
     function updateSimulator() {
-      const raw = Number(simAmountInput.value);
-      const amount = Number.isFinite(raw) && raw > 0 ? raw : 0;
-      const vat = activeRate === 0 ? 0 : (amount * activeRate) / (100 + activeRate);
-      const net = amount - vat;
+      const { amount, vat, net } = core.computeVatBreakdown(simAmountInput.value, activeRate);
 
-      simNetEl.textContent = formatMt(net);
-      simVatEl.textContent = formatMt(vat);
+      simNetEl.textContent = core.formatMoney(net);
+      simVatEl.textContent = core.formatMoney(vat);
       if (simVatLabelEl) {
         simVatLabelEl.textContent = activeRate === 16 ? 'IVA incluído (16%)' : 'IVA incluído (Isento)';
       }

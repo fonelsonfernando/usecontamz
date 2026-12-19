@@ -168,9 +168,14 @@
             <span id="expenses-label">Total de despesas</span>
             <strong id="expenses-total">0,00 MT</strong>
           </article>
+          <article class="summary-card" id="balance-card">
+            <span id="balance-label">Saldo (vendas − despesas)</span>
+            <strong id="balance-total">0,00 MT</strong>
+          </article>
           <article class="summary-card highlight">
             <span id="vat-label">IVA incluído nas vendas*</span>
             <strong id="vat-total">0,00 MT</strong>
+            <small id="vat-expenses-note" hidden></small>
           </article>
         </div>
 
@@ -186,10 +191,27 @@
             </div>
           </div>
 
+          <div class="data-toolbar" aria-label="Exportação e cópia de segurança">
+            <button class="tool-button" id="export-csv" type="button">Exportar CSV</button>
+            <button class="tool-button" id="export-json" type="button">Guardar cópia (JSON)</button>
+            <button class="tool-button" id="import-json" type="button">Importar JSON</button>
+            <input id="import-file" type="file" accept=".json,application/json" hidden>
+          </div>
+
           <div class="filter-bar" id="filter-bar" role="search" aria-label="Pesquisar e filtrar movimentos">
             <div class="filter-field filter-search">
               <label class="sr-only" for="filter-search">Pesquisar por descrição</label>
               <input id="filter-search" type="search" placeholder="Pesquisar descrição...">
+            </div>
+            <div class="filter-field">
+              <label class="sr-only" for="filter-period">Filtrar por período</label>
+              <select id="filter-period">
+                <option value="all">Todo o período</option>
+                <option value="today">Hoje</option>
+                <option value="7d">Últimos 7 dias</option>
+                <option value="month">Este mês</option>
+                <option value="prev-month">Mês anterior</option>
+              </select>
             </div>
             <div class="filter-field">
               <label class="sr-only" for="filter-kind">Filtrar por tipo</label>
@@ -289,6 +311,7 @@
     <p>Protótipo experimental · Dados locais</p>
   </footer>
 
+  <script src="contamz-core.js"></script>
   <script src="pwa.js"></script>
   <script src="app.js"></script>
 </body>

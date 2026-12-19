@@ -1,6 +1,8 @@
 'use strict';
 
 const STORAGE_KEY = 'contamz_demo_entries_v1';
+const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
+const core = window.ContaMZ;
 
 const form = document.getElementById('entry-form');
 const formCard = document.getElementById('form-card');
@@ -21,11 +23,17 @@ const previewNetEl = document.getElementById('preview-net');
 const previewVatEl = document.getElementById('preview-vat');
 
 const filterSearch = document.getElementById('filter-search');
+const filterPeriod = document.getElementById('filter-period');
 const filterKind = document.getElementById('filter-kind');
 const filterPayment = document.getElementById('filter-payment');
 const filterSort = document.getElementById('filter-sort');
 const clearFiltersBtn = document.getElementById('clear-filters');
 const emptyClearFiltersBtn = document.getElementById('empty-clear-filters');
+
+const exportCsvBtn = document.getElementById('export-csv');
+const exportJsonBtn = document.getElementById('export-json');
+const importJsonBtn = document.getElementById('import-json');
+const importFileInput = document.getElementById('import-file');
 
 const entriesBody = document.getElementById('entries-body');
 const entriesCount = document.getElementById('entries-count');
@@ -36,10 +44,14 @@ const clearAllBtn = document.getElementById('clear-all');
 
 const salesLabel = document.getElementById('sales-label');
 const expensesLabel = document.getElementById('expenses-label');
+const balanceCard = document.getElementById('balance-card');
+const balanceLabel = document.getElementById('balance-label');
 const vatLabel = document.getElementById('vat-label');
 const salesTotalEl = document.getElementById('sales-total');
 const expensesTotalEl = document.getElementById('expenses-total');
+const balanceTotalEl = document.getElementById('balance-total');
 const vatTotalEl = document.getElementById('vat-total');
+const vatExpensesNote = document.getElementById('vat-expenses-note');
 
 const toastEl = document.getElementById('toast');
 const toastMsgEl = document.getElementById('toast-message');
@@ -49,76 +61,17 @@ const confirmDialog = document.getElementById('confirm-dialog');
 const confirmCancelBtn = document.getElementById('confirm-cancel');
 const confirmAcceptBtn = document.getElementById('confirm-accept');
 
-const moneyFormatter = new Intl.NumberFormat('pt-MZ', {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2
-});
-const money = n => `${moneyFormatter.format(n)} MT`;
-
 let entries = [];
 let editingId = null;
 let lastDeleted = null;
 let toastTimer = null;
 let lastFocusedBeforeDialog = null;
 
-function todayIsoDate() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function formatDate(isoDate) {
-  if (typeof isoDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
-    return '—';
-  }
-  const [y, m, d] = isoDate.split('-');
-  return `${d}/${m}/${y}`;
-}
-
-function computeVat(amount, rate) {
-  // Amount is treated as a final/gross amount. VAT is extracted from it, not added on top.
-  return rate === 0 ? 0 : (amount * rate) / (100 + rate);
-}
-
-function normalizeEntry(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const amount = Number(raw.amount);
-  const description = typeof raw.description === 'string' ? raw.description.trim() : '';
-  if (!description || !Number.isFinite(amount) || amount <= 0) return null;
-
-  const kind = raw.kind === 'despesa' ? 'despesa' : 'venda';
-  const vatRate = raw.vatRate !== undefined ? Number(raw.vatRate) : (Number(raw.vatAmount) > 0 ? 16 : 0);
-  const safeRate = vatRate === 16 ? 16 : 0;
-  const vatAmount = Number.isFinite(Number(raw.vatAmount))
-    ? Number(raw.vatAmount)
-    : computeVat(amount, safeRate);
-  const date = typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
-    ? raw.date
-    : (typeof raw.createdAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(raw.createdAt)
-      ? raw.createdAt.slice(0, 10)
-      : todayIsoDate());
-
-  return {
-    id: String(raw.id || (Date.now().toString(36) + Math.random().toString(36).slice(2, 7))),
-    kind,
-    date,
-    description,
-    amount,
-    vatRate: safeRate,
-    vatAmount,
-    payment: typeof raw.payment === 'string' && raw.payment ? raw.payment : 'Numerário',
-    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
-    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined
-  };
-}
-
 function readEntries() {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
     if (!Array.isArray(parsed)) return [];
-    return parsed.map(normalizeEntry).filter(Boolean);
+    return parsed.map(item => core.normalizeEntry(item)).filter(Boolean);
   } catch {
     return [];
   }
@@ -129,6 +82,13 @@ entries = readEntries();
 function save() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
   render();
+}
+
+function hideToast() {
+  clearTimeout(toastTimer);
+  lastDeleted = null;
+  toastUndoBtn.hidden = true;
+  toastEl.hidden = true;
 }
 
 function showToast(message, undoPayload) {
@@ -145,14 +105,9 @@ function showToast(message, undoPayload) {
 }
 
 function updateVatPreview() {
-  const raw = Number(amountInput.value);
-  const amount = Number.isFinite(raw) && raw > 0 ? raw : 0;
-  const rate = Number(vatInput.value) === 16 ? 16 : 0;
-  const vat = computeVat(amount, rate);
-  const net = amount - vat;
-
-  previewNetEl.textContent = money(net);
-  previewVatEl.textContent = money(vat);
+  const { vat, net } = core.computeVatBreakdown(amountInput.value, vatInput.value);
+  previewNetEl.textContent = core.formatMoney(net);
+  previewVatEl.textContent = core.formatMoney(vat);
 }
 
 function clearValidation() {
@@ -172,41 +127,24 @@ function showValidationError(input, message) {
   input.focus();
 }
 
-function hasActiveFilters() {
-  return (
-    filterSearch.value.trim() !== '' ||
-    filterKind.value !== 'all' ||
-    filterPayment.value !== 'all'
-  );
+function getFilterState() {
+  return {
+    query: filterSearch.value,
+    period: filterPeriod.value,
+    kind: filterKind.value,
+    payment: filterPayment.value,
+    sortBy: filterSort.value
+  };
 }
 
-function getFilteredEntries() {
-  const query = filterSearch.value.trim().toLowerCase();
-  const kind = filterKind.value;
-  const payment = filterPayment.value;
-  const sortBy = filterSort.value;
-
-  const filtered = entries.filter(item => {
-    if (kind !== 'all' && item.kind !== kind) return false;
-    if (payment !== 'all' && item.payment !== payment) return false;
-    if (query && !item.description.toLowerCase().includes(query)) return false;
-    return true;
-  });
-
-  filtered.sort((a, b) => {
-    if (sortBy === 'date-asc') {
-      return a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt);
-    }
-    if (sortBy === 'amount-desc') {
-      return b.amount - a.amount || b.date.localeCompare(a.date);
-    }
-    if (sortBy === 'amount-asc') {
-      return a.amount - b.amount || b.date.localeCompare(a.date);
-    }
-    return b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt);
-  });
-
-  return filtered;
+function hasActiveFilters() {
+  const state = getFilterState();
+  return (
+    state.query.trim() !== '' ||
+    state.period !== 'all' ||
+    state.kind !== 'all' ||
+    state.payment !== 'all'
+  );
 }
 
 function setFormMode(entry) {
@@ -233,7 +171,7 @@ function setFormMode(entry) {
   } else {
     editingId = null;
     form.reset();
-    dateInput.value = todayIsoDate();
+    dateInput.value = core.todayIsoDate();
 
     formCard.classList.remove('is-editing');
     formEyebrow.textContent = 'NOVO MOVIMENTO';
@@ -247,6 +185,7 @@ function setFormMode(entry) {
 
 function resetFilters() {
   filterSearch.value = '';
+  filterPeriod.value = 'all';
   filterKind.value = 'all';
   filterPayment.value = 'all';
   filterSort.value = 'date-desc';
@@ -276,30 +215,32 @@ function createCell(text, className) {
   return td;
 }
 
+function triggerDownload(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function render() {
-  const filtered = getFilteredEntries();
+  const filtered = core.filterAndSortEntries(entries, getFilterState());
   const filtersActive = hasActiveFilters();
+  const summary = core.summarizeEntries(filtered);
 
   entriesBody.innerHTML = '';
 
-  let sales = 0;
-  let expenses = 0;
-  let vatSales = 0;
-
   filtered.forEach(item => {
-    if (item.kind === 'venda') {
-      sales += item.amount;
-      vatSales += item.vatAmount;
-    } else {
-      expenses += item.amount;
-    }
-
     const tr = document.createElement('tr');
     if (item.id === editingId) {
       tr.classList.add('is-editing');
     }
 
-    const dateTd = createCell(formatDate(item.date), 'date-cell');
+    const dateTd = createCell(core.formatDate(item.date), 'date-cell');
     const descTd = createCell(item.description);
 
     const typeTd = document.createElement('td');
@@ -314,8 +255,8 @@ function render() {
     paymentBadge.textContent = item.payment;
     paymentTd.append(paymentBadge);
 
-    const amountTd = createCell(money(item.amount), 'num-cell');
-    const vatTd = createCell(money(item.vatAmount), 'num-cell');
+    const amountTd = createCell(core.formatMoney(item.amount), 'num-cell');
+    const vatTd = createCell(core.formatMoney(item.vatAmount), 'num-cell');
 
     const actionTd = document.createElement('td');
     actionTd.className = 'row-actions';
@@ -355,11 +296,24 @@ function render() {
   const suffix = filtersActive ? ' (filtro)' : '';
   salesLabel.textContent = `Total de vendas${suffix}`;
   expensesLabel.textContent = `Total de despesas${suffix}`;
+  balanceLabel.textContent = `Saldo (vendas − despesas)${suffix}`;
   vatLabel.textContent = `IVA incluído nas vendas*${suffix}`;
 
-  salesTotalEl.textContent = money(sales);
-  expensesTotalEl.textContent = money(expenses);
-  vatTotalEl.textContent = money(vatSales);
+  salesTotalEl.textContent = core.formatMoney(summary.sales);
+  expensesTotalEl.textContent = core.formatMoney(summary.expenses);
+  balanceTotalEl.textContent = core.formatMoney(summary.balance);
+  vatTotalEl.textContent = core.formatMoney(summary.salesVat);
+
+  balanceCard.classList.toggle('is-positive', summary.balance > 0);
+  balanceCard.classList.toggle('is-negative', summary.balance < 0);
+
+  if (summary.expensesVat > 0) {
+    vatExpensesNote.textContent = `IVA estimado em despesas: ${core.formatMoney(summary.expensesVat)} (informativo)`;
+    vatExpensesNote.hidden = false;
+  } else {
+    vatExpensesNote.textContent = '';
+    vatExpensesNote.hidden = true;
+  }
 
   if (filtersActive) {
     entriesCount.textContent = `${filtered.length} de ${entries.length}`;
@@ -369,6 +323,8 @@ function render() {
 
   clearFiltersBtn.hidden = !filtersActive;
   clearAllBtn.disabled = entries.length === 0;
+  exportCsvBtn.disabled = filtered.length === 0;
+  exportJsonBtn.disabled = entries.length === 0;
 
   emptyState.hidden = entries.length > 0;
   noResultsState.hidden = !(entries.length > 0 && filtered.length === 0);
@@ -412,7 +368,7 @@ form.addEventListener('submit', event => {
     return;
   }
 
-  const vatAmount = computeVat(amount, rate);
+  const vatAmount = core.computeVat(amount, rate);
 
   if (editingId) {
     entries = entries.map(item =>
@@ -434,19 +390,20 @@ form.addEventListener('submit', event => {
     save();
     showToast(`Movimento "${description}" atualizado.`);
   } else {
-    entries.unshift({
-      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+    const newEntry = core.normalizeEntry({
       kind,
       date,
       description,
       amount,
       vatRate: rate,
       vatAmount,
-      payment,
-      createdAt: new Date().toISOString()
+      payment
     });
+    if (newEntry) {
+      entries.unshift(newEntry);
+    }
     form.reset();
-    dateInput.value = todayIsoDate();
+    dateInput.value = core.todayIsoDate();
     updateVatPreview();
     save();
     showToast(`Movimento "${description}" guardado.`);
@@ -471,12 +428,65 @@ cancelEditBtn.addEventListener('click', () => {
   showToast('Edição cancelada.');
 });
 
+exportCsvBtn.addEventListener('click', () => {
+  const filtered = core.filterAndSortEntries(entries, getFilterState());
+  if (!filtered.length) return;
+  const csv = core.entriesToCsv(filtered);
+  const stamp = core.todayIsoDate();
+  triggerDownload(`contamz-movimentos-${stamp}.csv`, csv, 'text/csv;charset=utf-8');
+  showToast(`${filtered.length} ${filtered.length === 1 ? 'movimento exportado' : 'movimentos exportados'} para CSV.`);
+});
+
+exportJsonBtn.addEventListener('click', () => {
+  if (!entries.length) return;
+  const payload = JSON.stringify(core.createBackupPayload(entries), null, 2);
+  const stamp = core.todayIsoDate();
+  triggerDownload(`contamz-backup-${stamp}.json`, payload, 'application/json;charset=utf-8');
+  showToast('Cópia de segurança JSON exportada.');
+});
+
+importJsonBtn.addEventListener('click', () => {
+  importFileInput.click();
+});
+
+importFileInput.addEventListener('change', async () => {
+  const file = importFileInput.files && importFileInput.files[0];
+  importFileInput.value = '';
+  if (!file) return;
+
+  if (file.size > MAX_IMPORT_BYTES) {
+    showToast('O ficheiro excede o tamanho máximo permitido (2 MB).');
+    return;
+  }
+
+  try {
+    const text = await file.text();
+    const { entries: imported, skippedCount } = core.parseBackupPayload(text);
+    const merged = core.mergeEntries(entries, imported);
+    entries = merged.entries;
+    save();
+
+    if (merged.addedCount === 0 && merged.duplicateCount > 0) {
+      showToast('Todos os movimentos do ficheiro já existem neste navegador.');
+      return;
+    }
+
+    const parts = [`${merged.addedCount} ${merged.addedCount === 1 ? 'movimento importado' : 'movimentos importados'}`];
+    if (merged.duplicateCount > 0) parts.push(`${merged.duplicateCount} duplicados ignorados`);
+    if (skippedCount > 0) parts.push(`${skippedCount} inválidos ignorados`);
+    showToast(`${parts.join(' · ')}.`);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : 'Não foi possível importar o ficheiro.');
+  }
+});
+
 clearAllBtn.addEventListener('click', openConfirmDialog);
 confirmCancelBtn.addEventListener('click', closeConfirmDialog);
 confirmAcceptBtn.addEventListener('click', () => {
   entries = [];
   setFormMode(null);
   closeConfirmDialog();
+  hideToast();
   save();
   showToast('Todos os movimentos foram removidos.');
 });
@@ -520,7 +530,7 @@ document.addEventListener('keydown', event => {
   }
 });
 
-[filterSearch, filterKind, filterPayment, filterSort].forEach(control => {
+[filterSearch, filterPeriod, filterKind, filterPayment, filterSort].forEach(control => {
   const eventName = control.tagName === 'INPUT' ? 'input' : 'change';
   control.addEventListener(eventName, render);
 });
@@ -528,7 +538,7 @@ document.addEventListener('keydown', event => {
 clearFiltersBtn.addEventListener('click', resetFilters);
 emptyClearFiltersBtn.addEventListener('click', resetFilters);
 
-dateInput.value = todayIsoDate();
+dateInput.value = core.todayIsoDate();
 applyInitialQueryParams();
 updateVatPreview();
 render();
